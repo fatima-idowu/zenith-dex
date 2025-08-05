@@ -355,3 +355,100 @@
     (ok true)
   )
 )
+
+;; Put Option Exercise Handler
+;; Processes put option settlement with profit distribution
+(define-private (exercise-put
+    (token <sip-010-trait>)
+    (option {
+      writer: principal,
+      holder: (optional principal),
+      collateral-amount: uint,
+      strike-price: uint,
+      premium: uint,
+      expiry: uint,
+      is-exercised: bool,
+      option-type: (string-ascii 4),
+      state: (string-ascii 9),
+    })
+    (current-price uint)
+  )
+  (let (
+      (profit (- (get strike-price option) current-price))
+      (payout (get-min profit (get collateral-amount option)))
+    )
+    ;; Transfer Profit to Option Holder
+    (try! (as-contract (contract-call? token transfer payout tx-sender
+      (unwrap! (get holder option) ERR-NOT-AUTHORIZED) none
+    )))
+
+    ;; Return Remaining Collateral to Writer
+    (try! (as-contract (contract-call? token transfer (- (get collateral-amount option) payout)
+      tx-sender (get writer option) none
+    )))
+
+    ;; Mark Option as Exercised
+    (map-set options (get-option-id option)
+      (merge option {
+        is-exercised: true,
+        state: "EXERCISED",
+      })
+    )
+    (ok true)
+  )
+)
+
+;; SECURITY & VALIDATION HELPERS
+
+;; Token Whitelist Validator
+(define-private (is-approved-token (token principal))
+  (default-to false (map-get? approved-tokens token))
+)
+
+;; Price Symbol Authorization Checker
+(define-private (is-allowed-symbol (symbol (string-ascii 10)))
+  (default-to false (map-get? allowed-symbols symbol))
+)
+
+;; Principal Address Validator
+(define-private (is-valid-principal (address principal))
+  (and
+    (not (is-eq address (as-contract tx-sender)))
+    (not (is-eq address .base))
+    (not (is-eq address tx-sender))
+    true
+  )
+)
+
+;; Symbol Format Validator
+(define-private (is-valid-symbol (symbol (string-ascii 10)))
+  (and
+    (not (is-eq symbol ""))
+    (not (is-eq symbol " "))
+    (>= (len symbol) u2)
+  )
+)
+
+;; Critical Token Protection
+(define-private (is-critical-token (token principal))
+  (or
+    (is-eq token .wrapped-btc)
+    (is-eq token .wrapped-stx)
+  )
+)
+
+;; Critical Symbol Protection
+(define-private (is-critical-symbol (symbol (string-ascii 10)))
+  (or
+    (is-eq symbol "BTC-USD")
+    (is-eq symbol "STX-USD")
+  )
+)
+
+;; ORACLE & PRICING UTILITIES
+
+;; Get Current Bitcoin Price
+;; Retrieves latest BTC-USD price from oracle system
+(define-private (get-current-price)
+  (get price (unwrap! (map-get? price-feeds "BTC-USD") u0))
+)
