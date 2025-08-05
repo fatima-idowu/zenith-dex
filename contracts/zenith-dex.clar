@@ -235,3 +235,123 @@
     (ok option-id)
   )
 )
+
+;; Purchase Option from Market
+;; Execute option purchase with premium transfer and ownership update
+(define-public (buy-option
+    (token <sip-010-trait>) ;; Premium payment token
+    (option-id uint) ;; Target option ID
+  )
+  (let (
+      (option (unwrap! (map-get? options option-id) ERR-OPTION-NOT-FOUND))
+      (premium (get premium option))
+      (token-principal (contract-of token))
+    )
+    ;; Security & State Validation
+    (asserts! (is-approved-token token-principal) ERR-INVALID-TOKEN)
+    (asserts! (is-none (get holder option)) ERR-ALREADY-EXERCISED)
+    (asserts! (< stacks-block-height (get expiry option)) ERR-OPTION-EXPIRED)
+
+    ;; Transfer Premium to Option Writer
+    (try! (contract-call? token transfer premium tx-sender (get writer option) none))
+
+    ;; Update Option Ownership
+    (map-set options option-id (merge option { holder: (some tx-sender) }))
+
+    ;; Update Buyer's Portfolio Position
+    (let ((current-position (default-to {
+        written-options: (list),
+        held-options: (list),
+        total-collateral-locked: u0,
+      }
+        (map-get? user-positions tx-sender)
+      )))
+      (map-set user-positions tx-sender
+        (merge current-position { held-options: (unwrap-panic (as-max-len? (append (get held-options current-position) option-id) u10)) })
+      )
+    )
+    (ok true)
+  )
+)
+
+;; Exercise Option Contract
+;; Automated exercise with profit calculation and settlement
+(define-public (exercise-option
+    (token <sip-010-trait>) ;; Settlement token
+    (option-id uint) ;; Option to exercise
+  )
+  (let (
+      (option (unwrap! (map-get? options option-id) ERR-OPTION-NOT-FOUND))
+      (current-price (get-current-price))
+      (token-principal (contract-of token))
+    )
+    ;; Authorization & State Validation
+    (asserts! (is-approved-token token-principal) ERR-INVALID-TOKEN)
+    (asserts! (is-eq (some tx-sender) (get holder option)) ERR-NOT-AUTHORIZED)
+    (asserts! (not (get is-exercised option)) ERR-ALREADY-EXERCISED)
+    (asserts! (< stacks-block-height (get expiry option)) ERR-OPTION-EXPIRED)
+
+    ;; Route to Appropriate Exercise Handler
+    (if (is-eq (get option-type option) "CALL")
+      (exercise-call token option current-price)
+      (exercise-put token option current-price)
+    )
+  )
+)
+
+;; PRIVATE HELPER FUNCTIONS
+
+;; Collateral Requirement Validator
+;; Ensures adequate backing for different option types
+(define-private (check-collateral-requirement
+    (amount uint) ;; Proposed collateral amount
+    (strike uint) ;; Strike price
+    (option-type (string-ascii 4)) ;; Option type
+  )
+  (if (is-eq option-type "CALL")
+    (>= amount strike) ;; Call: collateral >= strike
+    (>= amount (/ (* strike u100000000) (get-current-price))) ;; Put: USD equivalent
+  )
+)
+
+;; Call Option Exercise Handler
+;; Processes call option settlement with profit distribution
+(define-private (exercise-call
+    (token <sip-010-trait>)
+    (option {
+      writer: principal,
+      holder: (optional principal),
+      collateral-amount: uint,
+      strike-price: uint,
+      premium: uint,
+      expiry: uint,
+      is-exercised: bool,
+      option-type: (string-ascii 4),
+      state: (string-ascii 9),
+    })
+    (current-price uint)
+  )
+  (let (
+      (profit (- current-price (get strike-price option)))
+      (payout (get-min profit (get collateral-amount option)))
+    )
+    ;; Transfer Profit to Option Holder
+    (try! (as-contract (contract-call? token transfer payout tx-sender
+      (unwrap! (get holder option) ERR-NOT-AUTHORIZED) none
+    )))
+
+    ;; Return Remaining Collateral to Writer
+    (try! (as-contract (contract-call? token transfer (- (get collateral-amount option) payout)
+      tx-sender (get writer option) none
+    )))
+
+    ;; Mark Option as Exercised
+    (map-set options (get-option-id option)
+      (merge option {
+        is-exercised: true,
+        state: "EXERCISED",
+      })
+    )
+    (ok true)
+  )
+)
