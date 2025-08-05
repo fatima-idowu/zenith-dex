@@ -452,3 +452,128 @@
 (define-private (get-current-price)
   (get price (unwrap! (map-get? price-feeds "BTC-USD") u0))
 )
+
+;; Helper: Get Option ID (Utility Function)
+(define-private (get-option-id (option {
+  writer: principal,
+  holder: (optional principal),
+  collateral-amount: uint,
+  strike-price: uint,
+  premium: uint,
+  expiry: uint,
+  is-exercised: bool,
+  option-type: (string-ascii 4),
+  state: (string-ascii 9),
+}))
+  (var-get next-option-id)
+)
+
+;; READ-ONLY QUERY FUNCTIONS
+
+;; Get Complete Option Details
+(define-read-only (get-option (option-id uint))
+  (map-get? options option-id)
+)
+
+;; Get User Position Summary
+(define-read-only (get-user-position (user principal))
+  (map-get? user-positions user)
+)
+
+;; Get Current Protocol Fee Rate
+(define-read-only (get-protocol-fee-rate)
+  (var-get protocol-fee-rate)
+)
+
+;; Get Price Feed Data
+(define-read-only (get-price-feed (symbol (string-ascii 10)))
+  (map-get? price-feeds symbol)
+)
+
+;; Check Token Approval Status
+(define-read-only (is-token-approved (token principal))
+  (is-approved-token token)
+)
+
+;; Check Symbol Allowance Status
+(define-read-only (is-symbol-allowed (symbol (string-ascii 10)))
+  (is-allowed-symbol symbol)
+)
+
+;; GOVERNANCE & ADMINISTRATIVE FUNCTIONS
+
+;; Update Protocol Fee Rate
+;; Governance function to adjust trading fees (maximum 10%)
+(define-public (set-protocol-fee-rate (new-rate uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (<= new-rate u1000) ERR-INVALID-PREMIUM) ;; Max 10%
+    (var-set protocol-fee-rate new-rate)
+    (ok true)
+  )
+)
+
+;; Update Oracle Price Feed
+;; Maintains accurate pricing data for option valuation
+(define-public (update-price-feed
+    (symbol (string-ascii 10)) ;; Price pair symbol
+    (price uint) ;; New price value
+    (timestamp uint) ;; Update timestamp
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-allowed-symbol symbol) ERR-INVALID-SYMBOL)
+    (asserts! (>= timestamp stacks-block-height) ERR-INVALID-TIMESTAMP)
+    (asserts! (> price u0) ERR-INVALID-STRIKE-PRICE)
+    (map-set price-feeds symbol {
+      price: price,
+      timestamp: timestamp,
+      source: tx-sender,
+    })
+    (ok true)
+  )
+)
+
+;; Manage Token Whitelist
+;; Controls which tokens can be used for options trading
+(define-public (set-approved-token
+    (token principal) ;; Token contract address
+    (approved bool) ;; Approval status
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-principal token) ERR-INVALID-ADDRESS)
+    (asserts! (not (is-eq token .base)) ERR-INVALID-TOKEN)
+    ;; Prevent Removal of Critical Tokens
+    (asserts! (or approved (not (is-critical-token token))) ERR-NOT-AUTHORIZED)
+    (map-set approved-tokens token approved)
+    (ok true)
+  )
+)
+
+;; Manage Price Symbol Whitelist
+;; Controls which price feeds are accepted by the oracle
+(define-public (set-allowed-symbol
+    (symbol (string-ascii 10)) ;; Price symbol
+    (allowed bool) ;; Allowance status
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-symbol symbol) ERR-EMPTY-SYMBOL)
+    ;; Prevent Removal of Critical Symbols
+    (asserts! (or allowed (not (is-critical-symbol symbol))) ERR-NOT-AUTHORIZED)
+    (map-set allowed-symbols symbol allowed)
+    (ok true)
+  )
+)
+
+;; Transfer Contract Ownership
+;; Enables governance transition with proper validation
+(define-public (transfer-ownership (new-owner principal))
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-principal new-owner) ERR-INVALID-ADDRESS)
+    (var-set contract-owner new-owner)
+    (ok true)
+  )
+)
