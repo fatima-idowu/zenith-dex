@@ -102,3 +102,136 @@
     b
   )
 )
+
+;; CORE DATA STRUCTURES & STATE MANAGEMENT
+
+;; Options Contract Registry - The Heart of the Trading System
+;; Comprehensive storage for all option contract parameters and state
+(define-map options
+  uint
+  {
+    writer: principal, ;; Option seller/creator
+    holder: (optional principal), ;; Current option owner
+    collateral-amount: uint, ;; Locked collateral backing the option
+    strike-price: uint, ;; Exercise price target
+    premium: uint, ;; Option purchase premium
+    expiry: uint, ;; Expiration block height
+    is-exercised: bool, ;; Exercise completion flag
+    option-type: (string-ascii 4), ;; "CALL" or "PUT" designation
+    state: (string-ascii 9), ;; "ACTIVE" or "EXERCISED" status
+  }
+)
+
+;; User Portfolio Management System
+;; Advanced position tracking for comprehensive risk management
+(define-map user-positions
+  principal
+  {
+    written-options: (list 10 uint), ;; Options written by user
+    held-options: (list 10 uint), ;; Options purchased by user
+    total-collateral-locked: uint, ;; Total capital at risk
+  }
+)
+
+;; Security Token Whitelist Registry
+;; Curated list of verified tokens approved for options trading
+(define-map approved-tokens
+  principal
+  bool
+)
+
+;; Oracle Price Symbol Authorization
+;; Approved price feed symbols for enhanced security and reliability
+(define-map allowed-symbols
+  (string-ascii 10)
+  bool
+)
+
+;; Real-Time Price Oracle System
+;; Professional-grade price feeds with timestamp validation
+(define-map price-feeds
+  (string-ascii 10)
+  {
+    price: uint, ;; Current market price
+    timestamp: uint, ;; Last update timestamp
+    source: principal, ;; Authorized price provider
+  }
+)
+
+;; PROTOCOL STATE VARIABLES
+
+;; Global Option ID Counter - Auto-incrementing unique identifier
+(define-data-var next-option-id uint u1)
+
+;; Protocol Governance & Configuration
+(define-data-var contract-owner principal tx-sender)
+(define-data-var protocol-fee-rate uint u100) ;; 1% = 100 basis points
+
+;; CORE OPTIONS TRADING ENGINE
+
+;; Write New Option Contract
+;; Create fully-collateralized options with comprehensive validation
+(define-public (write-option
+    (token <sip-010-trait>) ;; Collateral token contract
+    (collateral-amount uint) ;; Collateral to lock
+    (strike-price uint) ;; Target exercise price
+    (premium uint) ;; Option sale price
+    (expiry uint) ;; Expiration block height
+    (option-type (string-ascii 4)) ;; "CALL" or "PUT"
+  )
+  (let (
+      (option-id (var-get next-option-id))
+      (current-time stacks-block-height)
+      (token-principal (contract-of token))
+    )
+    ;; Comprehensive Security & Validation Checks
+    (asserts! (is-approved-token token-principal) ERR-INVALID-TOKEN)
+    (asserts! (> expiry current-time) ERR-INVALID-EXPIRY)
+    (asserts! (> strike-price u0) ERR-INVALID-STRIKE-PRICE)
+    (asserts! (> premium u0) ERR-INVALID-PREMIUM)
+    (asserts!
+      (check-collateral-requirement collateral-amount strike-price option-type)
+      ERR-INSUFFICIENT-COLLATERAL
+    )
+
+    ;; Secure Collateral Transfer to Protocol Custody
+    (try! (contract-call? token transfer collateral-amount tx-sender
+      (as-contract tx-sender) none
+    ))
+
+    ;; Create New Option Contract Record
+    (map-set options option-id {
+      writer: tx-sender,
+      holder: none,
+      collateral-amount: collateral-amount,
+      strike-price: strike-price,
+      premium: premium,
+      expiry: expiry,
+      is-exercised: false,
+      option-type: option-type,
+      state: "ACTIVE",
+    })
+
+    ;; Update Writer's Portfolio Position
+    (let ((current-position (default-to {
+        written-options: (list),
+        held-options: (list),
+        total-collateral-locked: u0,
+      }
+        (map-get? user-positions tx-sender)
+      )))
+      (map-set user-positions tx-sender
+        (merge current-position {
+          written-options: (unwrap-panic (as-max-len? (append (get written-options current-position) option-id)
+            u10
+          )),
+          total-collateral-locked: (+ (get total-collateral-locked current-position) collateral-amount),
+        })
+      )
+    )
+
+    ;; Increment Global Option Counter
+    (var-set next-option-id (+ option-id u1))
+    (ok option-id)
+  )
+)
